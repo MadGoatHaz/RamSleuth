@@ -210,12 +210,17 @@ remove_files() {
 # Print whatever is still there after the removal, one item per line. RamSleuth
 # is searched by name, so files missing from the lists above show up too. What
 # is kept on purpose (signing keys, a foreign ryzen_smu) is not reported.
+# Container and VM storage is skipped: a volume or image named after a checkout
+# of this repo is not part of the installation.
 leftovers() {
   local p
 
   find /usr /etc /run /var/lib \
     \( -path /usr/local -o -path /run/user -o -path /run/media \
-       -o -path /var/lib/pacman -o -path /var/lib/dpkg \) -prune \
+       -o -path /var/lib/pacman -o -path /var/lib/dpkg \
+       -o -path /var/lib/docker -o -path /var/lib/containerd \
+       -o -path /var/lib/containers -o -path /var/lib/lxc -o -path /var/lib/lxd \
+       -o -path /var/lib/machines -o -path /var/lib/libvirt \) -prune \
     -o -iname '*ramsleuth*' -prune -print 2>/dev/null |
     while IFS= read -r p; do
       [[ "$KEEP_KEYS" -eq 1 && "$p" == "$STATE_LIB" ]] || printf '%s\n' "$p"
