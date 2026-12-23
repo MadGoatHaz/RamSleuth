@@ -17,6 +17,7 @@ DRY_RUN=0
 ASSUME_YES=0
 FAILED=0
 KEEP_KEYS=0
+FOREIGN_SMU=0
 STATE_LIB="/var/lib/ramsleuth"
 
 log()  { printf '[uninstall] %s\n' "$*"; }
@@ -96,7 +97,7 @@ unload_module() {
 }
 
 remove_modules() {
-  local v ours=() foreign=0
+  local v ours=()
 
   # ramsleuth_intel is RamSleuth's own module: every version goes.
   unload_module ramsleuth_intel
@@ -110,11 +111,11 @@ remove_modules() {
     if grep -qs "RamSleuth" "/usr/src/ryzen_smu-$v/dkms.conf"; then
       ours+=("$v")
     else
-      foreign=1
+      FOREIGN_SMU=1
       warn "keeping ryzen_smu/$v — not recognised as installed by RamSleuth (check with: dkms status)"
     fi
   done
-  if [[ "$foreign" -eq 0 ]]; then
+  if [[ "$FOREIGN_SMU" -eq 0 ]]; then
     unload_module ryzen_smu
   elif [[ "${#ours[@]}" -gt 0 ]]; then
     warn "another ryzen_smu is installed — not unloading it; reboot to drop RamSleuth's copy from memory"
@@ -122,7 +123,7 @@ remove_modules() {
   for v in "${ours[@]}"; do
     remove_module_version ryzen_smu "$v"
   done
-  if [[ "$foreign" -eq 0 ]]; then
+  if [[ "$FOREIGN_SMU" -eq 0 ]]; then
     remove /etc/modules-load.d/ryzen_smu.conf /usr/lib/depmod.d/ryzen_smu.conf
   fi
   remove /opt/ryzen-smu-src
@@ -206,8 +207,38 @@ remove_files() {
   fi
 }
 
+# Print whatever is still there after the removal, one item per line. RamSleuth
+# is searched by name, so files missing from the lists above show up too. What
+# is kept on purpose (signing keys, a foreign ryzen_smu) is not reported.
+leftovers() {
+  local p
+
+  find /usr /etc /run /var/lib \
+    \( -path /usr/local -o -path /run/user -o -path /run/media \
+       -o -path /var/lib/pacman -o -path /var/lib/dpkg \) -prune \
+    -o -iname '*ramsleuth*' -prune -print 2>/dev/null |
+    while IFS= read -r p; do
+      [[ "$KEEP_KEYS" -eq 1 && "$p" == "$STATE_LIB" ]] || printf '%s\n' "$p"
+    done
+
+  [[ -e /opt/ryzen-smu-src ]] && echo /opt/ryzen-smu-src
+  grep -qs '^ramsleuth_intel ' /proc/modules && echo "loaded module: ramsleuth_intel"
+  getent group ramsleuth >/dev/null 2>&1 && echo "group: ramsleuth"
+  pgrep -af '^([^ ]*/)?ramsleuth' 2>/dev/null | sed 's/^/running process: /'
+
+  if [[ "$FOREIGN_SMU" -eq 0 ]]; then
+    for p in /usr/src/ryzen_smu-* /var/lib/dkms/ryzen_smu \
+             /etc/modules-load.d/ryzen_smu.conf /usr/lib/depmod.d/ryzen_smu.conf \
+             /usr/lib/modules/*/updates/dkms/ryzen_smu.ko*; do
+      [[ -e "$p" || -L "$p" ]] && printf '%s\n' "$p"
+    done
+    grep -qs '^ryzen_smu ' /proc/modules && echo "loaded module: ryzen_smu"
+  fi
+  return 0
+}
+
 main() {
-  local arg answer
+  local arg answer rest
   for arg in "$@"; do
     case "$arg" in
       --dry-run) DRY_RUN=1 ;;
@@ -244,11 +275,21 @@ main() {
 
   if [[ "$DRY_RUN" -eq 1 ]]; then
     log "dry run — nothing was changed"
-  elif [[ "$FAILED" -eq 1 ]]; then
-    die "finished with errors — see the warnings above"
-  else
-    log "done"
+    return 0
   fi
+
+  log "checking for leftovers"
+  rest="$(leftovers)"
+  if [[ -n "$rest" ]]; then
+    warn "still present:"
+    printf '  %s\n' "${rest//$'\n'/$'\n'  }" >&2
+    FAILED=1
+  fi
+
+  if [[ "$FAILED" -eq 1 ]]; then
+    die "finished with errors — see the warnings above"
+  fi
+  log "done — no leftovers found"
 }
 
 main "$@"
